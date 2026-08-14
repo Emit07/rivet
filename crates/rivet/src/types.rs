@@ -10,8 +10,9 @@ use serde_json::Value;
 
 pub type TaskId = i64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
 #[serde(rename_all = "lowercase")]
+#[sqlx(type_name = "task_state", rename_all = "lowercase")]
 pub enum TaskState {
     /// Runnable, or in flight. `visible_at > now()` means in flight.
     Pending,
@@ -21,7 +22,7 @@ pub enum TaskState {
     Dead,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
 pub struct Task {
     pub id: TaskId,
     pub queue: String,
@@ -140,6 +141,12 @@ pub enum Error {
 
     #[error("no handler registered for kind {0:?}")]
     NoHandler(String),
+
+    #[error("database error: {0}")]
+    Db(#[from] sqlx::Error),
+
+    #[error("migration failed: {0}")]
+    Migrate(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

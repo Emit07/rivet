@@ -1,4 +1,8 @@
+.env
+
 /target
+
 .claude/
 CLAUDE.md
 PLAN.md
+notes/

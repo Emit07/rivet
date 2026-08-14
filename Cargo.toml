@@ -13,5 +13,16 @@ async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# No TLS backend: rivet talks to Postgres over a private network (compose) or a
+# unix socket in dev. `ponytail:` add tls-rustls when someone runs it over WAN.
+sqlx = { version = "0.9", default-features = false, features = [
+    "runtime-tokio",
+    "postgres",
+    "macros",
+    "migrate",
+    "derive",
+    "chrono",
+    "json",
+] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }

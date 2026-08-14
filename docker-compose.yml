@@ -1,0 +1,30 @@
+# Development stack. Section 6 adds effect-db, effect-svc and the chaos
+# harness to this file; for now it is just the queue database that
+# `cargo test` needs.
+#
+#   docker compose up -d rivet-db
+#   export DATABASE_URL=postgres://rivet:rivet@localhost:5432/rivet
+#   cargo test
+#
+# No volume on purpose: a chaos run wants a clean database, and `docker compose
+# down` wiping it is the feature, not the bug. `restart` still preserves data,
+# which is what the manual mid-run restart check in PLAN.md uses.
+
+services:
+  rivet-db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: rivet
+      POSTGRES_PASSWORD: rivet
+      POSTGRES_DB: rivet
+    # 16 workers x 4 pool connections, plus effect-svc and the bench client.
+    # The default of 100 would exhaust at 16 workers and read as a throughput
+    # ceiling in the Section 7 benchmark (PLAN.md 2.2).
+    command: ["postgres", "-c", "max_connections=200"]
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rivet -d rivet"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
