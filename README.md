@@ -1,34 +1,52 @@
 # rivet
 
-A distributed task queue in Rust with **effectively-once** execution under
-worker failure — and a chaos harness that tries to break it.
+Rivet is a task queue for distributed systems, written in Rust. Rivet gives
+effectively-once execution when a worker fails. A chaos harness tests this
+guarantee.
 
 ## What it guarantees
 
-Exactly-once *delivery* is impossible, and rivet does not claim it. What it
-gives you is the pair that actually works:
+Exactly-once delivery is not possible. Rivet does not make this claim. Rivet
+gives you two guarantees that work together:
 
-- **Delivery is at-least-once.** A task may be handed to a worker many times.
-- **The side effect is exactly-once**, because it is guarded by an idempotency
-  key, so the 2nd..Nth delivery is a no-op that returns the 1st result.
+- **Delivery is at-least-once.** A worker can receive one task many times.
+- **The side effect is exactly-once.** An idempotency key protects the side
+  effect. Delivery 2 to delivery N is a no-op. Each no-op returns the result
+  of delivery 1.
 
-Two mechanisms do two different jobs, and neither is sufficient alone. A
-**fencing token** (`lease_epoch`) protects the queue state: it stops a stalled
-worker from acking a task that now belongs to somebody else. The **idempotency
-key** protects the effect: a stalled worker's already in-flight request cannot
-be recalled, and only the key stops it landing twice.
+Rivet uses two mechanisms. Each mechanism does a different job. Neither
+mechanism is sufficient alone.
+
+A fencing token protects the queue state. The technical name for the fencing
+token is `lease_epoch`. The fencing token stops a stalled worker from acking a
+task that now belongs to a different worker.
+
+The idempotency key protects the side effect. A stalled worker can have a
+request in flight. You cannot recall this request. The idempotency key stops
+the request from landing twice.
 
 ## Quickstart
 
-```sh
-docker compose up -d rivet-db
-cargo test
-```
+Do these steps to start rivet:
 
-That is all — `DATABASE_URL` comes from the committed `.env`. Expect 14 checks
-against the in-memory store and 17 against Postgres.
+1. Start the database.
 
-No Docker? The in-memory backend needs nothing:
+   ```sh
+   docker compose up -d rivet-db
+   ```
+
+2. Run the tests.
+
+   ```sh
+   cargo test
+   ```
+
+The committed `.env` file supplies `DATABASE_URL`. You do not need to set it
+yourself. Expect 14 checks against the in-memory store and 17 checks against
+the Postgres store.
+
+If you do not have Docker, use the in-memory backend. The in-memory backend
+needs no database.
 
 ```sh
 cargo test --test memory_store
@@ -36,23 +54,33 @@ cargo test --test memory_store
 
 ## Status
 
-Sections 0–2 are done: the core state machine, an in-memory store, a Postgres
-store, and one conformance suite that both backends must pass. Multi-worker
-leases, the idempotency layer, the dead-letter queue, the chaos harness and the
-benchmark are still to come.
+Sections 0 to 2 are complete. These sections give you the core state machine,
+an in-memory store, a Postgres store, and one conformance suite. Both stores
+must pass this suite.
+
+These items are not complete yet:
+
+- Multi-worker leases
+- The idempotency layer
+- The dead-letter queue
+- The chaos harness
+- The benchmark
 
 ## Design
 
-`rivet::conformance` is public. Every rule the storage layer must obey lives
-there as a generic check, so any new `Store` implementation inherits the whole
-suite rather than being tested in isolation.
+`rivet::conformance` is a public module. Every rule for the storage layer is
+in this module, as a generic check. A new `Store` implementation inherits the
+full suite. You do not need to test a new store in isolation.
 
-The state machine has three states — `pending`, `done`, `dead`. There is no
-`claimed` state: a claimed task is a `pending` task whose `visible_at` is in the
-future. That collapses "runnable now" and "lease expired, take it back" into a
-single indexed predicate, so crash recovery rides on the ordinary claim path and
-needs no reaper daemon and no leader election.
+The state machine has three states: `pending`, `done`, and `dead`. There is no
+`claimed` state. A claimed task is a `pending` task with a `visible_at` value
+in the future.
+
+This design combines two conditions into one indexed check: a task that is
+runnable now, and a task with an expired lease. Crash recovery uses the normal
+claim path for this reason. Rivet needs no reaper daemon and no leader
+election.
 
 ## Licence
 
-MIT or Apache-2.0, at your option.
+Choose MIT or Apache-2.0.

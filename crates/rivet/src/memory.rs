@@ -1,10 +1,10 @@
 //! In-memory [`Store`]. Used for fast tests and as the reference implementation
 //! that the Postgres store must agree with (see [`crate::conformance`]).
 //!
-//! It uses real wall-clock time rather than a fake clock. The same conformance
-//! suite runs against Postgres, whose `now()` cannot be rewound, so those tests
-//! have to use short real lease times anyway — a fake clock here would be built
-//! and never exercised.
+//! It uses real wall-clock time and not a fake clock. The same conformance
+//! suite runs against Postgres, and Postgres `now()` cannot be rewound. Those
+//! tests must use short real lease times for this reason. A fake clock here
+//! would be built and never used.
 
 use crate::store::Store;
 use crate::types::*;
@@ -22,8 +22,8 @@ struct Inner {
     next_id: TaskId,
 }
 
-// ponytail: one global lock over the whole store. Fine — this backend exists
-// for tests and single-process use. Postgres is the one that has to scale.
+// ponytail: one global lock over the whole store. This is fine. This backend
+// is for tests and single-process use. Postgres is the store that must scale.
 #[derive(Default)]
 pub struct MemoryStore {
     inner: Mutex<Inner>,

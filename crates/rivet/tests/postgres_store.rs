@@ -51,9 +51,9 @@ const PAST_SHORT_LEASE: Duration = Duration::from_millis(600);
 
 /// Throw away the store and every connection it held, then come back cold.
 ///
-/// Not a server restart — Postgres keeps running. What it proves is that
-/// nothing rivet needs lives in process memory: kill the worker and the queue
-/// state is exactly where it was.
+/// This is not a server restart. Postgres keeps running. It proves that
+/// nothing rivet needs lives in process memory. Kill the worker, and the
+/// queue state stays exactly where it was.
 async fn reconnect(pool: PgPool) -> sqlx::Result<PostgresStore> {
     let opts = pool.connect_options().as_ref().clone();
     pool.close().await;

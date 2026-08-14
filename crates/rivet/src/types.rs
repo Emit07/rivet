@@ -86,7 +86,7 @@ impl NewTask {
 
 /// Outcome of `Store::enqueue`.
 ///
-/// A producer that retries the same enqueue must not get an error — that is
+/// A producer that retries the same enqueue must not get an error. This is
 /// normal at-least-once behaviour on the producer side. A *different* payload
 /// under the same key is a real bug and gets [`Error::IdemKeyConflict`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

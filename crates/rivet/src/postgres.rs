@@ -37,8 +37,8 @@ pub struct PostgresStore {
 }
 
 impl PostgresStore {
-    /// Wrap an existing pool. Assumes the migrations have already run — this is
-    /// the path `#[sqlx::test]` uses, since the macro migrates for us.
+    /// Wrap an existing pool. This assumes the migrations already ran. This
+    /// is the path `#[sqlx::test]` uses, because the macro migrates for us.
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }

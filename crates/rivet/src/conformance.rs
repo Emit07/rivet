@@ -261,8 +261,8 @@ pub async fn same_key_in_different_queues_is_allowed<S: Store>(store: &S) {
     assert_ne!(a, b, "idempotency keys are scoped per queue");
 }
 
-/// F7: attempts exhausted means dead-lettered, and burial happens inline on
-/// the next claim — no reaper daemon.
+/// F7: exhausted attempts mean the task is dead-lettered. Burial happens
+/// inline on the next claim. rivet needs no reaper daemon.
 pub async fn task_dies_after_max_attempts<S: Store>(store: &S) {
     let q = "dlq";
     let id = store
