@@ -1,0 +1,15 @@
+[package]
+name = "rivet"
+description = "Task queue with effectively-once execution under worker failure"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
