@@ -1,10 +1,14 @@
-# Development stack. Section 6 adds effect-db, effect-svc and the chaos
-# harness to this file; for now it is just the queue database that
-# `cargo test` needs.
+# Development stack. Section 6 adds effect-svc and the chaos harness to this
+# file; for now it is the two databases. `cargo test` needs only the first,
+# because each test makes its own databases on that server.
 #
 #   docker compose up -d rivet-db
-#   export DATABASE_URL=postgres://rivet:rivet@localhost:5432/rivet
 #   cargo test
+#
+# Add the effect store to run the service by hand:
+#
+#   docker compose up -d effect-db
+#   cargo run -p effect-svc
 #
 # No volume on purpose: a chaos run wants a clean database, and `docker compose
 # down` wiping it is the feature, not the bug. `restart` still preserves data,
@@ -25,6 +29,23 @@ services:
       - "5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U rivet -d rivet"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  # The effect store. A different server, and not only a different database:
+  # the verifier must be able to count effects while the queue database is
+  # stopped or restarted, and a chaos run does exactly that.
+  effect-db:
+    image: postgres:18
+    environment:
+      POSTGRES_USER: rivet
+      POSTGRES_PASSWORD: rivet
+      POSTGRES_DB: effects
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rivet -d effects"]
       interval: 1s
       timeout: 3s
       retries: 30

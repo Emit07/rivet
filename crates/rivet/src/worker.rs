@@ -27,6 +27,7 @@
 //! worker is permitted to read. It only ever stops work early, and it never
 //! feeds a claim decision, so PLAN.md F5 stays true.
 
+use crate::failpoint;
 use crate::store::Store;
 use crate::types::*;
 use std::collections::HashMap;
@@ -43,7 +44,7 @@ use tokio::time::Instant;
 pub type HandlerError = Box<dyn std::error::Error + Send + Sync>;
 pub type HandlerResult = std::result::Result<(), HandlerError>;
 
-type BoxFuture = Pin<Box<dyn Future<Output = HandlerResult> + Send>>;
+pub type BoxFuture = Pin<Box<dyn Future<Output = HandlerResult> + Send>>;
 type Handler = Arc<dyn Fn(Task) -> BoxFuture + Send + Sync>;
 
 /// Counters for the tests and for the Section 6 verifier.
@@ -177,6 +178,9 @@ impl<S: Store> Worker<S> {
             }
             idle = self.cfg.poll_interval;
             Metrics::bump(&self.metrics.claimed, batch.len() as u64);
+            // Dies holding a fresh lease. The task must come back on its own,
+            // by the lease running out, because nothing here will nack it (F1).
+            failpoint::fire("after_claim");
 
             let mut set = JoinSet::new();
             for task in batch {
@@ -239,14 +243,20 @@ async fn run_one<S: Store>(
     };
 
     match outcome {
-        Ok(()) => match store.ack(id, epoch).await {
-            Ok(()) => Metrics::bump(&metrics.acked, 1),
-            // The handler finished but the lease had already gone. The effect
-            // is safe because it carries the idempotency key; the queue state
-            // is safe because the store refused this write.
-            Err(Error::Fenced { .. }) => Metrics::bump(&metrics.fenced_acks, 1),
-            Err(e) => eprintln!("rivet: ack of task {id} failed: {e}"),
-        },
+        // The money window (PLAN.md W2). The effect is done and the queue does
+        // not know it yet, so the next delivery runs the handler again. Only
+        // the idempotency key stops that from making a second effect.
+        Ok(()) => {
+            failpoint::fire("after_effect_before_ack");
+            match store.ack(id, epoch).await {
+                Ok(()) => Metrics::bump(&metrics.acked, 1),
+                // The handler finished but the lease had already gone. The effect
+                // is safe because it carries the idempotency key; the queue state
+                // is safe because the store refused this write.
+                Err(Error::Fenced { .. }) => Metrics::bump(&metrics.fenced_acks, 1),
+                Err(e) => eprintln!("rivet: ack of task {id} failed: {e}"),
+            }
+        }
         Err(why) => nack(&*store, &cfg, &metrics, id, epoch, &why).await,
     }
 }
@@ -289,6 +299,11 @@ async fn lease_guard<S: Store>(
         if Instant::now() >= deadline {
             return LeaseEnd::Deadline;
         }
+
+        // Dies with the lease still live and a handler still running. Another
+        // worker takes the task when the lease runs out (F1, and the zombie
+        // window in F2 if this process is only stopped and not dead).
+        failpoint::fire("during_heartbeat");
 
         // Again: read before the call. The store extends from its own clock at
         // or after this instant, so the local deadline stays the earlier one.

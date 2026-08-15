@@ -9,7 +9,7 @@
 
 use clap::{Args, Parser, Subcommand};
 use rivet::worker::Config;
-use rivet::{NewTask, PostgresStore, Store, Task, Worker};
+use rivet::{EffectClient, NewTask, PostgresStore, Store, Task, Worker};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
@@ -59,6 +59,13 @@ struct WorkerArgs {
     /// Written to `lease_owner`. Diagnostic only.
     #[arg(long, env = "RIVET_OWNER")]
     owner: Option<String>,
+    /// Where the `effect` kind sends its work.
+    #[arg(
+        long,
+        env = "RIVET_EFFECT_URL",
+        default_value = "http://127.0.0.1:8081"
+    )]
+    effect_url: String,
 }
 
 #[derive(Args)]
@@ -103,7 +110,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "rivet: worker {} on queue {:?}, lease {}s, concurrency {}",
                 cfg.owner, cfg.queue, args.lease_ttl_secs, cfg.concurrency
             );
-            demo_handlers(Worker::new(store, cfg)).run().await;
+            demo_handlers(Worker::new(store, cfg), &args.effect_url)
+                .run()
+                .await;
         }
 
         Command::Enqueue(args) => {
@@ -135,11 +144,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// The kinds the shipped binary knows. Section 4 adds `effect`, which is the
-/// one the chaos run cares about; these two are here to exercise the loop.
-fn demo_handlers(w: Worker<PostgresStore>) -> Worker<PostgresStore> {
+/// The kinds the shipped binary knows. `effect` is the one the chaos run
+/// measures: it is the only kind with a side effect outside the queue. The
+/// other two exercise the ack path and the retry path.
+fn demo_handlers(w: Worker<PostgresStore>, effect_url: &str) -> Worker<PostgresStore> {
     w.register("noop", |_: Task| async { Ok(()) })
         .register("fail", |t: Task| async move {
             Err(format!("task {} always fails", t.id).into())
         })
+        .register(
+            "effect",
+            rivet::effect::handler(EffectClient::new(effect_url)),
+        )
 }

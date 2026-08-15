@@ -21,12 +21,15 @@
 //! targets.
 
 pub mod conformance;
+pub mod effect;
+pub mod failpoint;
 pub mod memory;
 pub mod postgres;
 pub mod store;
 pub mod types;
 pub mod worker;
 
+pub use effect::EffectClient;
 pub use memory::MemoryStore;
 pub use postgres::PostgresStore;
 pub use store::Store;

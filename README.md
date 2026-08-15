@@ -43,7 +43,7 @@ Do these steps to start rivet:
 
 The committed `.env` file supplies `DATABASE_URL`. You do not need to set it
 yourself. Expect 14 checks against the in-memory store, 17 checks against the
-Postgres store, and 8 multi-worker checks.
+Postgres store, 8 multi-worker checks, and 7 idempotency checks.
 
 If you do not have Docker, use the in-memory backend. The in-memory backend
 needs no database.
@@ -67,23 +67,63 @@ Each flag also reads an environment variable. The names are `RIVET_QUEUE`,
 `RIVET_LEASE_TTL_SECS`, `RIVET_CONCURRENCY`, `RIVET_RETRY_BACKOFF_SECS`,
 `RIVET_POOL_SIZE`, and `RIVET_OWNER`.
 
-The binary knows two demo kinds. `noop` always succeeds. `fail` always fails,
-which shows you the retry path and the dead-letter path.
+The binary knows three demo kinds. `noop` always succeeds. `fail` always fails,
+which shows you the retry path and the dead-letter path. `effect` calls the
+effect service, and it is the kind with a side effect to protect.
 
 An `enqueue` with a key that you used before prints `duplicate` and does not
 add a second task. A producer that retries is normal, and it is not an error.
 The same key with different work is an error, because that is a bug in the
 producer.
 
+## See the guarantee
+
+This sequence kills a worker between the side effect and the ack, which is the
+window that makes duplicates. Do these steps:
+
+1. Start the two databases and the effect service.
+
+   ```sh
+   docker compose up -d rivet-db effect-db
+   cargo run -p effect-svc
+   ```
+
+2. Add one task, in a second terminal.
+
+   ```sh
+   cargo run -- enqueue --queue demo --kind effect --idem-key pay-1 \
+       --payload '{"amount":100}'
+   ```
+
+3. Run a worker that aborts after the effect, before the ack.
+
+   ```sh
+   RIVET_FAILPOINT=after_effect_before_ack:1.0 \
+       cargo run -- worker --queue demo --lease-ttl-secs 2
+   ```
+
+   The worker stops with SIGABRT. The effect is done and the queue does not
+   know, so `rivet stats --queue demo` still shows the task as ready.
+
+4. Run a normal worker. The task is delivered a second time and the handler
+   runs again, in full.
+
+   ```sh
+   cargo run -- worker --queue demo --lease-ttl-secs 5
+   curl 'http://127.0.0.1:8081/verify'
+   ```
+
+Two deliveries. One effect. The task reads `done`.
+
 ## Status
 
-Sections 0 to 3 are complete. These sections give you the core state machine,
+Sections 0 to 4 are complete. These sections give you the core state machine,
 an in-memory store, a Postgres store, one conformance suite that both stores
-must pass, the multi-worker runtime, and the `rivet` binary.
+must pass, the multi-worker runtime, the `rivet` binary, the effect service,
+and the failpoints that the chaos harness will use.
 
 These items are not complete yet:
 
-- The idempotency layer
 - The dead-letter queue and the retry policy
 - The chaos harness
 - The benchmark
@@ -107,6 +147,17 @@ In the worker, the batch size and the concurrency are one value. A worker that
 claimed 10 tasks and ran them one after the other would let the lease of task
 10 run out while tasks 1 to 9 were busy. A second worker would then claim task
 10. The worker would make the duplicate delivery that this design prevents.
+
+The effect service and the queue use two different databases. A crash between
+the effect and the ack cannot be removed, so one store must be the answer to
+"did the effect happen?". It is the store that holds the effect. The effect row
+and its dedup row are written in one transaction. Two writes would move the
+duplicate one layer down and not remove it.
+
+A repeated key gets `200` and the answer the first delivery got, with the header
+`idempotent-replay: true`. It does not get `409`. A replay is the system working
+as designed, and a client that reads it as an error fails a task that is in fact
+complete.
 
 A guard runs beside each handler. The guard stops the handler for one of two
 reasons: a heartbeat came back fenced, or a local deadline passed. The local

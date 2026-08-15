@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/rivet"]
+members = ["crates/rivet", "crates/effect-svc"]
 resolver = "3"
 
 [workspace.package]
@@ -10,12 +10,16 @@ repository = "https://github.com/emit07/rivet"
 
 [workspace.dependencies]
 async-trait = "0.1"
+axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 # The `rivet` binary reads the committed .env, exactly as the tests do. Without
 # it a plain `cargo run` sees no DATABASE_URL while `cargo test` does, which is
 # a confusing difference to explain.
 dotenvy = "0.15"
+# No TLS here either: the worker talks to effect-svc over the compose network.
+# default-features = false drops the whole TLS stack from the build.
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # No TLS backend: rivet talks to Postgres over a private network (compose) or a
@@ -30,4 +34,10 @@ sqlx = { version = "0.9", default-features = false, features = [
     "json",
 ] }
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "time",
+    "sync",
+    "net",
+] }

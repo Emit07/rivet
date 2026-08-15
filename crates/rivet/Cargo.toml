@@ -14,8 +14,15 @@ chrono.workspace = true
 # then `cargo run` would need a flag to work at all.
 clap.workspace = true
 dotenvy.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+
+[dev-dependencies]
+# tests/effect.rs runs a real effect-svc, because the whole point of the W2
+# test is that the effect and the queue are two different stores.
+axum.workspace = true
+effect-svc = { path = "../effect-svc" }
