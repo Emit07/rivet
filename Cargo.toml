@@ -11,6 +11,11 @@ repository = "https://github.com/emit07/rivet"
 [workspace.dependencies]
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+# The `rivet` binary reads the committed .env, exactly as the tests do. Without
+# it a plain `cargo run` sees no DATABASE_URL while `cargo test` does, which is
+# a confusing difference to explain.
+dotenvy = "0.15"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # No TLS backend: rivet talks to Postgres over a private network (compose) or a

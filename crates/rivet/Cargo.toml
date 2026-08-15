@@ -9,6 +9,11 @@ repository.workspace = true
 [dependencies]
 async-trait.workspace = true
 chrono.workspace = true
+# clap and dotenvy serve `src/main.rs` only. They are plain dependencies and not
+# a `cli` feature: a feature would need `required-features` on the binary, and
+# then `cargo run` would need a flag to work at all.
+clap.workspace = true
+dotenvy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

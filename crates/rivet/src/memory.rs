@@ -129,7 +129,8 @@ impl Store for MemoryStore {
             if t.attempts >= t.max_attempts {
                 t.state = TaskState::Dead;
                 t.updated_at = now;
-                t.last_error.get_or_insert_with(|| "max attempts exceeded".into());
+                t.last_error
+                    .get_or_insert_with(|| "max attempts exceeded".into());
             } else {
                 t.attempts += 1;
                 t.lease_epoch += 1;
@@ -186,7 +187,8 @@ impl Store for MemoryStore {
             {
                 t.state = TaskState::Dead;
                 t.updated_at = now;
-                t.last_error.get_or_insert_with(|| "max attempts exceeded".into());
+                t.last_error
+                    .get_or_insert_with(|| "max attempts exceeded".into());
                 n += 1;
             }
         }

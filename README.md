@@ -42,8 +42,8 @@ Do these steps to start rivet:
    ```
 
 The committed `.env` file supplies `DATABASE_URL`. You do not need to set it
-yourself. Expect 14 checks against the in-memory store and 17 checks against
-the Postgres store.
+yourself. Expect 14 checks against the in-memory store, 17 checks against the
+Postgres store, and 8 multi-worker checks.
 
 If you do not have Docker, use the in-memory backend. The in-memory backend
 needs no database.
@@ -52,17 +52,39 @@ needs no database.
 cargo test --test memory_store
 ```
 
+## Run a worker
+
+Add a task, then start a worker for it. Use two terminals, because the worker
+runs until you stop it.
+
+```sh
+cargo run -- enqueue --queue demo --kind noop --idem-key job-1
+cargo run -- worker  --queue demo --lease-ttl-secs 5 --concurrency 4
+cargo run -- stats   --queue demo
+```
+
+Each flag also reads an environment variable. The names are `RIVET_QUEUE`,
+`RIVET_LEASE_TTL_SECS`, `RIVET_CONCURRENCY`, `RIVET_RETRY_BACKOFF_SECS`,
+`RIVET_POOL_SIZE`, and `RIVET_OWNER`.
+
+The binary knows two demo kinds. `noop` always succeeds. `fail` always fails,
+which shows you the retry path and the dead-letter path.
+
+An `enqueue` with a key that you used before prints `duplicate` and does not
+add a second task. A producer that retries is normal, and it is not an error.
+The same key with different work is an error, because that is a bug in the
+producer.
+
 ## Status
 
-Sections 0 to 2 are complete. These sections give you the core state machine,
-an in-memory store, a Postgres store, and one conformance suite. Both stores
-must pass this suite.
+Sections 0 to 3 are complete. These sections give you the core state machine,
+an in-memory store, a Postgres store, one conformance suite that both stores
+must pass, the multi-worker runtime, and the `rivet` binary.
 
 These items are not complete yet:
 
-- Multi-worker leases
 - The idempotency layer
-- The dead-letter queue
+- The dead-letter queue and the retry policy
 - The chaos harness
 - The benchmark
 
@@ -80,6 +102,17 @@ This design combines two conditions into one indexed check: a task that is
 runnable now, and a task with an expired lease. Crash recovery uses the normal
 claim path for this reason. Rivet needs no reaper daemon and no leader
 election.
+
+In the worker, the batch size and the concurrency are one value. A worker that
+claimed 10 tasks and ran them one after the other would let the lease of task
+10 run out while tasks 1 to 9 were busy. A second worker would then claim task
+10. The worker would make the duplicate delivery that this design prevents.
+
+A guard runs beside each handler. The guard stops the handler for one of two
+reasons: a heartbeat came back fenced, or a local deadline passed. The local
+deadline is a monotonic timer, and it is the only clock a worker reads. It
+stops work early, and it never gives a time value to the database. Every
+decision timestamp comes from the database server.
 
 ## Licence
 

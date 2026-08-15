@@ -160,7 +160,10 @@ async fn idempotency_key_survives_reconnect(pool: PgPool) -> sqlx::Result<()> {
     drop(before);
 
     let after = reconnect(pool).await?;
-    assert_eq!(after.enqueue(task()).await.unwrap(), Enqueued::Duplicate(id));
+    assert_eq!(
+        after.enqueue(task()).await.unwrap(),
+        Enqueued::Duplicate(id)
+    );
     assert_eq!(after.stats(q).await.unwrap().ready, 1, "no second row");
 
     Ok(())

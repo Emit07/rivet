@@ -139,7 +139,10 @@ pub async fn stale_epoch_nack_is_rejected<S: Store>(store: &S) {
     );
     let t = store.get(id).await.unwrap().unwrap();
     assert_eq!(t.lease_owner.as_deref(), Some("w2"), "w2 still holds it");
-    assert!(t.last_error.is_none(), "a fenced nack must not write an error");
+    assert!(
+        t.last_error.is_none(),
+        "a fenced nack must not write an error"
+    );
 
     store
         .nack(id, fresh.lease_epoch, "boom", Duration::ZERO)
@@ -160,7 +163,10 @@ pub async fn heartbeat_extends_but_does_not_bump_epoch<S: Store>(store: &S) {
     let claimed = store.claim(q, "w1", LEASE, 10).await.unwrap()[0].clone();
 
     sleep(LEASE / 2).await;
-    store.heartbeat(id, claimed.lease_epoch, LEASE).await.unwrap();
+    store
+        .heartbeat(id, claimed.lease_epoch, LEASE)
+        .await
+        .unwrap();
 
     // Past the original expiry. Without the heartbeat this would be claimable.
     sleep(LEASE * 3 / 4).await;
@@ -266,7 +272,11 @@ pub async fn same_key_in_different_queues_is_allowed<S: Store>(store: &S) {
 pub async fn task_dies_after_max_attempts<S: Store>(store: &S) {
     let q = "dlq";
     let id = store
-        .enqueue(NewTask::new("noop", json!({}), "k1").queue(q).max_attempts(2))
+        .enqueue(
+            NewTask::new("noop", json!({}), "k1")
+                .queue(q)
+                .max_attempts(2),
+        )
         .await
         .unwrap()
         .id();
@@ -298,7 +308,11 @@ pub async fn task_dies_after_max_attempts<S: Store>(store: &S) {
 pub async fn sweep_buries_exhausted_tasks_with_no_workers<S: Store>(store: &S) {
     let q = "sweep";
     let id = store
-        .enqueue(NewTask::new("noop", json!({}), "k1").queue(q).max_attempts(1))
+        .enqueue(
+            NewTask::new("noop", json!({}), "k1")
+                .queue(q)
+                .max_attempts(1),
+        )
         .await
         .unwrap()
         .id();
@@ -317,7 +331,11 @@ pub async fn sweep_buries_exhausted_tasks_with_no_workers<S: Store>(store: &S) {
 pub async fn dead_tasks_are_never_claimed_again<S: Store>(store: &S) {
     let q = "dead_stays_dead";
     let id = store
-        .enqueue(NewTask::new("noop", json!({}), "k1").queue(q).max_attempts(1))
+        .enqueue(
+            NewTask::new("noop", json!({}), "k1")
+                .queue(q)
+                .max_attempts(1),
+        )
         .await
         .unwrap()
         .id();

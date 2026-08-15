@@ -25,6 +25,7 @@ pub mod memory;
 pub mod postgres;
 pub mod store;
 pub mod types;
+pub mod worker;
 
 pub use memory::MemoryStore;
 pub use postgres::PostgresStore;
@@ -33,3 +34,4 @@ pub use types::{
     DEFAULT_MAX_ATTEMPTS, DEFAULT_QUEUE, Enqueued, Error, NewTask, Result, Stats, Task, TaskId,
     TaskState,
 };
+pub use worker::{HandlerError, HandlerResult, Metrics, Worker};
