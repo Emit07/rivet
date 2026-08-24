@@ -252,5 +252,6 @@ fn config(queue: &str) -> Config {
         poll_interval: Duration::from_millis(50),
         max_poll_interval: Duration::from_millis(200),
         retry_backoff: Duration::from_millis(100),
+        retry_backoff_cap: Duration::from_millis(400),
     }
 }

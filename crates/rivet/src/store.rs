@@ -56,6 +56,29 @@ pub trait Store: Send + Sync + 'static {
     /// Only needed when no worker is polling; `claim` does this inline.
     async fn sweep_dead(&self, queue: &str) -> Result<u64>;
 
+    /// Dead tasks, most recently buried first.
+    async fn list_dead(&self, queue: &str, limit: usize) -> Result<Vec<Task>>;
+
+    /// Make a dead task runnable again: `pending`, `attempts` 0, visible now.
+    /// Returns `false` if the task does not exist or is not dead.
+    ///
+    /// This bumps `lease_epoch`. A worker that stopped while it held the task
+    /// can come back after the requeue, and its old epoch must not ack the new
+    /// attempt.
+    ///
+    /// The `idem_key` does not change, so a requeued task that already made
+    /// its effect gets a replay and the effect does not run again. This is
+    /// correct, and it still surprises an operator who expects a re-run.
+    async fn requeue(&self, id: TaskId) -> Result<bool>;
+
+    /// Delete every dead task in the queue. Returns how many.
+    ///
+    /// A purge releases the `(queue, idem_key)` pair, so the same key can go
+    /// into the queue again. The dedup row in the effect store is what stops
+    /// the effect from running twice, and that row has a limited life. Purge
+    /// only tasks that are older than the dedup retention time (PLAN.md F14).
+    async fn purge_dead(&self, queue: &str) -> Result<u64>;
+
     async fn get(&self, id: TaskId) -> Result<Option<Task>>;
 
     async fn stats(&self, queue: &str) -> Result<Stats>;

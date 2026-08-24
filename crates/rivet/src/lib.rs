@@ -34,7 +34,7 @@ pub use memory::MemoryStore;
 pub use postgres::PostgresStore;
 pub use store::Store;
 pub use types::{
-    DEFAULT_MAX_ATTEMPTS, DEFAULT_QUEUE, Enqueued, Error, NewTask, Result, Stats, Task, TaskId,
-    TaskState,
+    DEAD_HANDLER_ERROR, DEAD_WORKER_LOST, DEFAULT_MAX_ATTEMPTS, DEFAULT_QUEUE, Enqueued, Error,
+    NewTask, Result, Stats, Task, TaskId, TaskState,
 };
 pub use worker::{HandlerError, HandlerResult, Metrics, Worker};

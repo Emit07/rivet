@@ -65,7 +65,11 @@ cargo run -- stats   --queue demo
 
 Each flag also reads an environment variable. The names are `RIVET_QUEUE`,
 `RIVET_LEASE_TTL_SECS`, `RIVET_CONCURRENCY`, `RIVET_RETRY_BACKOFF_SECS`,
-`RIVET_POOL_SIZE`, and `RIVET_OWNER`.
+`RIVET_RETRY_BACKOFF_CAP_SECS`, `RIVET_POOL_SIZE`, and `RIVET_OWNER`.
+
+A task that fails waits before the next attempt. The wait is a random value
+between zero and `min(cap, backoff * 2^attempts)`. The random part keeps the
+tasks that failed together from coming back together.
 
 The binary knows three demo kinds. `noop` always succeeds. `fail` always fails,
 which shows you the retry path and the dead-letter path. `effect` calls the
@@ -115,16 +119,43 @@ window that makes duplicates. Do these steps:
 
 Two deliveries. One effect. The task reads `done`.
 
+## The dead-letter queue
+
+A task goes to the dead-letter queue when its attempts are exhausted. A claim
+buries it, so you do not need a reaper. Use `sweep` only when no worker polls
+the queue.
+
+```sh
+cargo run -- dlq --queue demo list
+cargo run -- dlq --queue demo show 42
+cargo run -- dlq --queue demo requeue 42
+cargo run -- dlq --queue demo sweep
+cargo run -- dlq --queue demo purge
+```
+
+The `last_error` field says why the task died. It ends with
+`max attempts exceeded (handler error)` if the handler gave an error each time,
+or `max attempts exceeded (no ack, worker lost)` if no worker ever answered.
+Under chaos the second one is the usual reason, and it is not a defect.
+
+A requeue keeps the idempotency key of the task. If the effect already
+happened, the new attempt gets a replay and the effect does not happen a second
+time. This is correct, and it surprises operators.
+
+A purge deletes the rows, so it releases the idempotency keys. Purge only tasks
+that are older than the dedup retention time of the effect service. If you
+purge sooner, the same key can make a second effect.
+
 ## Status
 
-Sections 0 to 4 are complete. These sections give you the core state machine,
+Sections 0 to 5 are complete. These sections give you the core state machine,
 an in-memory store, a Postgres store, one conformance suite that both stores
 must pass, the multi-worker runtime, the `rivet` binary, the effect service,
-and the failpoints that the chaos harness will use.
+the failpoints that the chaos harness will use, the retry policy, and the
+dead-letter queue.
 
 These items are not complete yet:
 
-- The dead-letter queue and the retry policy
 - The chaos harness
 - The benchmark
 

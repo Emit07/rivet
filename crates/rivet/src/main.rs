@@ -3,9 +3,6 @@
 //! Every option also reads an environment variable, because the Section 6
 //! compose file configures workers with the environment and a person at a
 //! terminal wants flags. clap gives both from one declaration.
-//!
-//! `rivet dlq` is not here yet. Phase 5.3 adds it, together with the retry
-//! policy it reports on.
 
 use clap::{Args, Parser, Subcommand};
 use rivet::worker::Config;
@@ -29,6 +26,42 @@ enum Command {
     Enqueue(EnqueueArgs),
     /// Print the queue counters.
     Stats(Common),
+    /// Look at the dead-letter queue and repair it.
+    Dlq {
+        #[command(flatten)]
+        common: Common,
+        #[command(subcommand)]
+        action: DlqAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum DlqAction {
+    /// Print the dead tasks, most recently buried first.
+    List {
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Print one task in full, with its payload and the reason it died.
+    Show { id: i64 },
+    /// Make a dead task runnable again.
+    ///
+    /// The task keeps its idempotency key. If the effect already happened, the
+    /// new attempt gets a replay and the effect does not happen again. This is
+    /// correct under effectively-once, and it surprises an operator who expects
+    /// the work to run again.
+    Requeue { id: i64 },
+    /// Delete every dead task in the queue.
+    ///
+    /// This releases the idempotency keys of those tasks. Purge only tasks that
+    /// are older than the dedup retention time of the effect store, or the same
+    /// key can make a second effect (PLAN.md F14).
+    Purge,
+    /// Bury the tasks whose attempts are exhausted.
+    ///
+    /// A claim does this on its own. You need `sweep` only when no worker
+    /// polls the queue.
+    Sweep,
 }
 
 #[derive(Args, Clone)]
@@ -49,9 +82,12 @@ struct WorkerArgs {
     /// Claim batch size and handler concurrency. One value, see worker docs.
     #[arg(long, env = "RIVET_CONCURRENCY", default_value_t = 8)]
     concurrency: usize,
-    /// Wait before a failed task becomes visible again.
+    /// The first wait after a handler error. Each attempt doubles the window.
     #[arg(long, env = "RIVET_RETRY_BACKOFF_SECS", default_value_t = 5)]
     retry_backoff_secs: u64,
+    /// The largest wait between two attempts.
+    #[arg(long, env = "RIVET_RETRY_BACKOFF_CAP_SECS", default_value_t = 60)]
+    retry_backoff_cap_secs: u64,
     /// Connections per worker process. 16 workers x 4 fits the 200 that the
     /// compose file gives Postgres. See PLAN.md 2.2.
     #[arg(long, env = "RIVET_POOL_SIZE", default_value_t = 4)]
@@ -100,6 +136,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 lease_ttl: Duration::from_secs(args.lease_ttl_secs),
                 concurrency: args.concurrency,
                 retry_backoff: Duration::from_secs(args.retry_backoff_secs),
+                retry_backoff_cap: Duration::from_secs(args.retry_backoff_cap_secs),
                 ..Config::default()
             };
             let cfg = match args.owner {
@@ -139,6 +176,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "ready {} in_flight {} delayed {} done {} dead {}",
                 s.ready, s.in_flight, s.delayed, s.done, s.dead
             );
+        }
+
+        Command::Dlq { common, action } => {
+            let store = PostgresStore::connect(&common.database_url, 1).await?;
+            let q = &common.queue;
+            match action {
+                DlqAction::List { limit } => {
+                    for t in store.list_dead(q, limit).await? {
+                        println!(
+                            "{}\t{}\t{}\tattempts {}/{}\t{}",
+                            t.id,
+                            t.kind,
+                            t.idem_key,
+                            t.attempts,
+                            t.max_attempts,
+                            t.last_error.as_deref().unwrap_or("")
+                        );
+                    }
+                }
+                DlqAction::Show { id } => match store.get(id).await? {
+                    Some(t) => println!("{t:#?}"),
+                    None => return Err(format!("no task {id}").into()),
+                },
+                DlqAction::Requeue { id } => {
+                    if !store.requeue(id).await? {
+                        return Err(format!("task {id} is not dead").into());
+                    }
+                    println!("requeued {id}");
+                }
+                DlqAction::Purge => println!("purged {}", store.purge_dead(q).await?),
+                DlqAction::Sweep => println!("buried {}", store.sweep_dead(q).await?),
+            }
         }
     }
     Ok(())

@@ -45,6 +45,22 @@ fn deadline(now: DateTime<Utc>, d: Duration) -> DateTime<Utc> {
         .unwrap_or(DateTime::<Utc>::MAX_UTC)
 }
 
+/// Send a task to the dead-letter queue and record why.
+///
+/// `lease_owner` is still set when the last attempt kept the lease and never
+/// answered, because `nack` releases the owner and a lost worker cannot. This
+/// is what tells a killed worker from a handler that gave an error. Mirrors the
+/// CASE in [`crate::postgres`].
+fn bury(t: &mut Task, now: DateTime<Utc>) {
+    t.state = TaskState::Dead;
+    t.updated_at = now;
+    t.last_error = Some(match (&t.lease_owner, &t.last_error) {
+        (Some(_), _) => DEAD_WORKER_LOST.to_string(),
+        (None, Some(why)) => format!("{why} | {DEAD_HANDLER_ERROR}"),
+        (None, None) => DEAD_WORKER_LOST.to_string(),
+    });
+}
+
 impl Inner {
     /// Shared guard for every fenced write. Returns the row only if the caller
     /// still holds the lease.
@@ -127,10 +143,7 @@ impl Store for MemoryStore {
         for (_, id) in cand {
             let t = inner.tasks.get_mut(&id).expect("id came from this map");
             if t.attempts >= t.max_attempts {
-                t.state = TaskState::Dead;
-                t.updated_at = now;
-                t.last_error
-                    .get_or_insert_with(|| "max attempts exceeded".into());
+                bury(t, now);
             } else {
                 t.attempts += 1;
                 t.lease_epoch += 1;
@@ -185,14 +198,58 @@ impl Store for MemoryStore {
                 && t.visible_at <= now
                 && t.attempts >= t.max_attempts
             {
-                t.state = TaskState::Dead;
-                t.updated_at = now;
-                t.last_error
-                    .get_or_insert_with(|| "max attempts exceeded".into());
+                bury(t, now);
                 n += 1;
             }
         }
         Ok(n)
+    }
+
+    async fn list_dead(&self, queue: &str, limit: usize) -> Result<Vec<Task>> {
+        let inner = self.inner.lock().unwrap();
+        let mut dead: Vec<Task> = inner
+            .tasks
+            .values()
+            .filter(|t| t.state == TaskState::Dead && t.queue == queue)
+            .cloned()
+            .collect();
+        dead.sort_unstable_by(|a, b| b.updated_at.cmp(&a.updated_at).then(b.id.cmp(&a.id)));
+        dead.truncate(limit);
+        Ok(dead)
+    }
+
+    async fn requeue(&self, id: TaskId) -> Result<bool> {
+        let now = Utc::now();
+        let mut inner = self.inner.lock().unwrap();
+        match inner.tasks.get_mut(&id) {
+            Some(t) if t.state == TaskState::Dead => {
+                t.state = TaskState::Pending;
+                t.attempts = 0;
+                t.visible_at = now;
+                // The old holder must not be able to ack the new attempt.
+                t.lease_epoch += 1;
+                t.lease_owner = None;
+                t.last_error = None;
+                t.updated_at = now;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    async fn purge_dead(&self, queue: &str) -> Result<u64> {
+        let mut inner = self.inner.lock().unwrap();
+        let gone: Vec<(TaskId, String)> = inner
+            .tasks
+            .values()
+            .filter(|t| t.state == TaskState::Dead && t.queue == queue)
+            .map(|t| (t.id, t.idem_key.clone()))
+            .collect();
+        for (id, key) in &gone {
+            inner.tasks.remove(id);
+            inner.idem.remove(&(queue.to_string(), key.clone()));
+        }
+        Ok(gone.len() as u64)
     }
 
     async fn get(&self, id: TaskId) -> Result<Option<Task>> {

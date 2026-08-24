@@ -27,4 +27,8 @@ conformance_tests! {
     task_dies_after_max_attempts,
     sweep_buries_exhausted_tasks_with_no_workers,
     dead_tasks_are_never_claimed_again,
+    dead_letter_keeps_the_handler_error,
+    worker_that_dies_silently_still_burns_an_attempt,
+    dlq_requeue_makes_task_runnable_again,
+    dlq_list_and_purge,
 }

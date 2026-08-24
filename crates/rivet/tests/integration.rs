@@ -32,6 +32,7 @@ fn config(queue: &str, owner: &str, lease: Duration) -> Config {
         poll_interval: Duration::from_millis(20),
         max_poll_interval: Duration::from_millis(50),
         retry_backoff: Duration::from_millis(50),
+        retry_backoff_cap: Duration::from_millis(200),
     }
 }
 
@@ -341,6 +342,18 @@ impl<S: Store> Store for FaultyStore<S> {
 
     async fn sweep_dead(&self, queue: &str) -> Result<u64> {
         self.inner.sweep_dead(queue).await
+    }
+
+    async fn list_dead(&self, queue: &str, limit: usize) -> Result<Vec<Task>> {
+        self.inner.list_dead(queue, limit).await
+    }
+
+    async fn requeue(&self, id: TaskId) -> Result<bool> {
+        self.inner.requeue(id).await
+    }
+
+    async fn purge_dead(&self, queue: &str) -> Result<u64> {
+        self.inner.purge_dead(queue).await
     }
 
     async fn get(&self, id: TaskId) -> Result<Option<Task>> {

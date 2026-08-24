@@ -144,6 +144,10 @@ impl Store for PostgresStore {
         // predicates are disjoint, so no row is updated twice (which Postgres
         // does not allow). A data-modifying CTE runs even though the outer
         // SELECT does not reference it, so `buried` fires regardless.
+        //
+        // The burial reason is two bound parameters and not two SQL literals,
+        // so the text cannot become different from the constants that the
+        // Section 6 verifier reads.
         let rows = sqlx::query_as::<_, Task>(
             "WITH cand AS MATERIALIZED (
                  SELECT id FROM tasks
@@ -156,7 +160,11 @@ impl Store for PostgresStore {
                  UPDATE tasks t SET
                      state = 'dead',
                      updated_at = now(),
-                     last_error = coalesce(t.last_error, 'max attempts exceeded')
+                     last_error = CASE
+                         WHEN t.lease_owner IS NOT NULL THEN $5
+                         WHEN t.last_error IS NOT NULL THEN t.last_error || ' | ' || $6
+                         ELSE $5
+                     END
                  FROM cand
                  WHERE t.id = cand.id AND t.attempts >= t.max_attempts
                  RETURNING t.id
@@ -178,6 +186,8 @@ impl Store for PostgresStore {
         .bind(limit as i64)
         .bind(owner)
         .bind(millis(lease))
+        .bind(DEAD_WORKER_LOST)
+        .bind(DEAD_HANDLER_ERROR)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows)
@@ -227,20 +237,71 @@ impl Store for PostgresStore {
     }
 
     async fn sweep_dead(&self, queue: &str) -> Result<u64> {
+        // The same CASE as the `buried` CTE in `claim`. A row here has an
+        // expired lease, so `lease_owner IS NOT NULL` means the last worker
+        // never answered.
         let n = sqlx::query(
             "UPDATE tasks SET
                  state = 'dead',
                  updated_at = now(),
-                 last_error = coalesce(last_error, 'max attempts exceeded')
+                 last_error = CASE
+                     WHEN lease_owner IS NOT NULL THEN $2
+                     WHEN last_error IS NOT NULL THEN last_error || ' | ' || $3
+                     ELSE $2
+                 END
              WHERE queue = $1
                AND state = 'pending'
                AND visible_at <= now()
                AND attempts >= max_attempts",
         )
         .bind(queue)
+        .bind(DEAD_WORKER_LOST)
+        .bind(DEAD_HANDLER_ERROR)
         .execute(&self.pool)
         .await?
         .rows_affected();
+        Ok(n)
+    }
+
+    async fn list_dead(&self, queue: &str, limit: usize) -> Result<Vec<Task>> {
+        let rows = sqlx::query_as::<_, Task>(
+            "SELECT * FROM tasks WHERE queue = $1 AND state = 'dead'
+             ORDER BY updated_at DESC, id DESC LIMIT $2",
+        )
+        .bind(queue)
+        .bind(limit as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
+    async fn requeue(&self, id: TaskId) -> Result<bool> {
+        let n = sqlx::query(
+            // The epoch moves. A worker that stopped while it held this task
+            // must not ack the new attempt when it starts again.
+            "UPDATE tasks SET
+                 state       = 'pending',
+                 attempts    = 0,
+                 visible_at  = now(),
+                 lease_epoch = lease_epoch + 1,
+                 lease_owner = NULL,
+                 last_error  = NULL,
+                 updated_at  = now()
+             WHERE id = $1 AND state = 'dead'",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        Ok(n == 1)
+    }
+
+    async fn purge_dead(&self, queue: &str) -> Result<u64> {
+        let n = sqlx::query("DELETE FROM tasks WHERE queue = $1 AND state = 'dead'")
+            .bind(queue)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
         Ok(n)
     }
 

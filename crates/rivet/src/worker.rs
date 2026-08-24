@@ -87,10 +87,11 @@ pub struct Config {
     /// First wait after an empty claim. Doubles up to `max_poll_interval`.
     pub poll_interval: Duration,
     pub max_poll_interval: Duration,
-    /// Wait before a failed task is visible again.
-    // ponytail: one flat value. Phase 5.1 makes this the base of
-    // `rand(0, min(cap, base * 2^attempts))`, which is what F8 asks for.
+    /// The first wait after a handler error. Each attempt doubles the window
+    /// that the wait comes from. See [`backoff`].
     pub retry_backoff: Duration,
+    /// The largest wait between two attempts.
+    pub retry_backoff_cap: Duration,
 }
 
 impl Default for Config {
@@ -103,8 +104,38 @@ impl Default for Config {
             poll_interval: Duration::from_millis(100),
             max_poll_interval: Duration::from_secs(2),
             retry_backoff: Duration::from_secs(5),
+            retry_backoff_cap: Duration::from_secs(60),
         }
     }
+}
+
+/// The wait before the next attempt: `rand(0, min(cap, base * 2^n))`, where
+/// `n` counts the attempts that already happened (PLAN.md F8).
+///
+/// The random part is the point. Without it, every task that failed in the same
+/// sweep comes back in the same sweep, and the same storm repeats until the
+/// attempts run out.
+///
+/// The random part comes from the task id and the attempt number, and not from
+/// a generator or a clock. Two tasks that fail together get two different
+/// waits, which is what F8 asks for, and one task keeps the same wait if you
+/// run the same chaos seed again.
+///
+/// This gives a `Duration`. The store still adds it to its own `now()`, so the
+/// worker clock has no part in the decision (F5).
+pub fn backoff(base: Duration, cap: Duration, id: TaskId, attempts: i32) -> Duration {
+    // 31 keeps the shift inside u32 and the window is at the cap long before.
+    let n = attempts.clamp(1, 31) as u32 - 1;
+    let window = base.saturating_mul(1u32 << n).min(cap);
+
+    // The SplitMix64 finalizer. It is a good mixer and it is four lines, which
+    // is all that a jitter value needs.
+    let mut z = (id as u64) ^ ((attempts as u64) << 48);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    // 53 bits is the full mantissa of an f64, so this fraction covers [0, 1).
+    window.mul_f64((z >> 11) as f64 / (1u64 << 53) as f64)
 }
 
 pub struct Worker<S: Store> {
@@ -215,11 +246,11 @@ async fn run_one<S: Store>(
     task: Task,
     claimed_at: Instant,
 ) {
-    let (id, epoch) = (task.id, task.lease_epoch);
+    let (id, epoch, attempts) = (task.id, task.lease_epoch, task.attempts);
 
     let Some(handler) = handler else {
         let why = Error::NoHandler(task.kind).to_string();
-        nack(&*store, &cfg, &metrics, id, epoch, &why).await;
+        nack(&*store, &cfg, &metrics, id, epoch, attempts, &why).await;
         return;
     };
 
@@ -257,7 +288,7 @@ async fn run_one<S: Store>(
                 Err(e) => eprintln!("rivet: ack of task {id} failed: {e}"),
             }
         }
-        Err(why) => nack(&*store, &cfg, &metrics, id, epoch, &why).await,
+        Err(why) => nack(&*store, &cfg, &metrics, id, epoch, attempts, &why).await,
     }
 }
 
@@ -267,9 +298,11 @@ async fn nack<S: Store>(
     metrics: &Metrics,
     id: TaskId,
     epoch: i64,
+    attempts: i32,
     why: &str,
 ) {
-    match store.nack(id, epoch, why, cfg.retry_backoff).await {
+    let wait = backoff(cfg.retry_backoff, cfg.retry_backoff_cap, id, attempts);
+    match store.nack(id, epoch, why, wait).await {
         Ok(()) => Metrics::bump(&metrics.nacked, 1),
         Err(Error::Fenced { .. }) => Metrics::bump(&metrics.lease_lost, 1),
         Err(e) => eprintln!("rivet: nack of task {id} failed: {e}"),
@@ -323,5 +356,60 @@ async fn lease_guard<S: Store>(
             // The heartbeat itself did not come back before the deadline.
             Err(_) => return LeaseEnd::Deadline,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: Duration = Duration::from_secs(1);
+    const CAP: Duration = Duration::from_secs(60);
+
+    /// The window that the wait comes from, as [`backoff`] computes it.
+    fn window(attempts: i32) -> Duration {
+        let n = attempts.clamp(1, 31) as u32 - 1;
+        BASE.saturating_mul(1u32 << n).min(CAP)
+    }
+
+    /// F8. Each attempt doubles the window, and no sample leaves its window.
+    #[test]
+    fn handler_error_reschedules_with_growing_delay() {
+        for attempts in 1..=6 {
+            let w = window(attempts);
+            assert_eq!(w, BASE * (1 << (attempts - 1)), "window must double");
+
+            let mut largest = Duration::ZERO;
+            for id in 1..500 {
+                let d = backoff(BASE, CAP, id, attempts);
+                assert!(d < w, "sample {d:?} left its window {w:?}");
+                largest = largest.max(d);
+            }
+            // Full jitter draws from [0, window), so with 500 tasks the top of
+            // the window is well covered. This is what makes the growth real
+            // and not only a bigger number on paper.
+            assert!(
+                largest > w.mul_f64(0.9),
+                "attempt {attempts}: largest {largest:?} does not fill {w:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn backoff_is_capped() {
+        for attempts in [10, 20, 31, 1000, i32::MAX] {
+            for id in 1..200 {
+                assert!(backoff(BASE, CAP, id, attempts) < CAP);
+            }
+        }
+    }
+
+    /// The spread is the whole point of F8: tasks that fail together must not
+    /// come back together.
+    #[test]
+    fn two_tasks_that_fail_together_get_different_waits() {
+        let a = backoff(BASE, CAP, 1, 3);
+        let b = backoff(BASE, CAP, 2, 3);
+        assert_ne!(a, b);
     }
 }

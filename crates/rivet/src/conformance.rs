@@ -351,3 +351,136 @@ pub async fn dead_tasks_are_never_claimed_again<S: Store>(store: &S) {
     assert!(store.claim(q, "w1", LEASE, 10).await.unwrap().is_empty());
     assert_fenced(store.ack(id, 99).await, "ack on a dead task");
 }
+
+/// Burn every attempt with a nack, so the burial reason must name the handler
+/// and must keep the last error the handler gave (PLAN.md 5.2).
+pub async fn dead_letter_keeps_the_handler_error<S: Store>(store: &S) {
+    let q = "dlq_reason_handler";
+    let id = store
+        .enqueue(
+            NewTask::new("noop", json!({}), "k1")
+                .queue(q)
+                .max_attempts(1),
+        )
+        .await
+        .unwrap()
+        .id();
+
+    let c = store.claim(q, "w1", LEASE, 10).await.unwrap();
+    store
+        .nack(id, c[0].lease_epoch, "boom", Duration::ZERO)
+        .await
+        .unwrap();
+    assert!(store.claim(q, "w1", LEASE, 10).await.unwrap().is_empty());
+
+    let why = store.get(id).await.unwrap().unwrap().last_error.unwrap();
+    assert!(
+        why.starts_with("boom"),
+        "the handler error must stay: {why:?}"
+    );
+    assert!(why.ends_with(DEAD_HANDLER_ERROR), "wrong reason: {why:?}");
+}
+
+/// F7 and PLAN.md 5.2. The worker dies without an ack and without a nack. Each
+/// silent death must still burn an attempt, and the burial reason must say that
+/// nobody ever answered. Under chaos this is the normal reason, and a verifier
+/// that cannot tell it from a poison task reports correct behaviour as a bug.
+pub async fn worker_that_dies_silently_still_burns_an_attempt<S: Store>(store: &S) {
+    let q = "dlq_reason_lost";
+    let id = store
+        .enqueue(
+            NewTask::new("noop", json!({}), "k1")
+                .queue(q)
+                .max_attempts(2),
+        )
+        .await
+        .unwrap()
+        .id();
+
+    for expected in 1..=2 {
+        let c = store.claim(q, "w1", LEASE, 10).await.unwrap();
+        assert_eq!(c[0].attempts, expected, "a silent death burns an attempt");
+        // No ack, no nack, no heartbeat. Wait for the lease to run out.
+        sleep(PAST_LEASE).await;
+    }
+
+    assert!(store.claim(q, "w1", LEASE, 10).await.unwrap().is_empty());
+    let t = store.get(id).await.unwrap().unwrap();
+    assert_eq!(t.state, TaskState::Dead);
+    assert_eq!(t.last_error.as_deref(), Some(DEAD_WORKER_LOST));
+}
+
+/// The operator path, and the fencing hole inside it: a worker that stopped
+/// while it held the task can start again after the requeue, and its old epoch
+/// must not ack the new attempt.
+pub async fn dlq_requeue_makes_task_runnable_again<S: Store>(store: &S) {
+    let q = "dlq_requeue";
+    let id = store
+        .enqueue(
+            NewTask::new("noop", json!({}), "k1")
+                .queue(q)
+                .max_attempts(1),
+        )
+        .await
+        .unwrap()
+        .id();
+
+    let stale = store.claim(q, "w1", LEASE, 10).await.unwrap()[0].clone();
+    sleep(PAST_LEASE).await;
+    assert!(store.claim(q, "w1", LEASE, 10).await.unwrap().is_empty());
+    assert_eq!(store.get(id).await.unwrap().unwrap().state, TaskState::Dead);
+
+    assert!(store.requeue(id).await.unwrap());
+    let t = store.get(id).await.unwrap().unwrap();
+    assert_eq!(t.state, TaskState::Pending);
+    assert_eq!(
+        t.attempts, 0,
+        "requeue gives the task all its attempts back"
+    );
+    assert!(t.last_error.is_none());
+    assert!(
+        t.lease_epoch > stale.lease_epoch,
+        "requeue must move the fencing token"
+    );
+    assert_fenced(
+        store.ack(id, stale.lease_epoch).await,
+        "ack from before the requeue",
+    );
+
+    let again = store.claim(q, "w2", LEASE, 10).await.unwrap();
+    assert_eq!(again.len(), 1, "a requeued task is claimable");
+    store.ack(id, again[0].lease_epoch).await.unwrap();
+
+    assert!(!store.requeue(id).await.unwrap(), "a done task is not dead");
+}
+
+pub async fn dlq_list_and_purge<S: Store>(store: &S) {
+    let q = "dlq_list";
+    for key in ["k1", "k2"] {
+        let id = store
+            .enqueue(
+                NewTask::new("noop", json!({}), key)
+                    .queue(q)
+                    .max_attempts(1),
+            )
+            .await
+            .unwrap()
+            .id();
+        let c = store.claim(q, "w1", LEASE, 10).await.unwrap();
+        store
+            .nack(id, c[0].lease_epoch, "boom", Duration::ZERO)
+            .await
+            .unwrap();
+    }
+    store.sweep_dead(q).await.unwrap();
+
+    let dead = store.list_dead(q, 50).await.unwrap();
+    assert_eq!(dead.len(), 2);
+    assert!(dead.iter().all(|t| t.state == TaskState::Dead));
+    assert_eq!(store.list_dead(q, 1).await.unwrap().len(), 1, "limit holds");
+
+    assert_eq!(store.purge_dead(q).await.unwrap(), 2);
+    assert_eq!(store.stats(q).await.unwrap().dead, 0);
+    // A purge releases the key, so the same work can go in again (F14).
+    enqueue_one(store, q, "k1").await;
+}

@@ -62,6 +62,20 @@ pub struct NewTask {
 pub const DEFAULT_MAX_ATTEMPTS: i32 = 5;
 pub const DEFAULT_QUEUE: &str = "default";
 
+/// Why a task went to the dead-letter queue: no worker ever answered for it.
+/// The last attempt kept the lease and then stopped, so the harness killed the
+/// worker or the machine went away.
+pub const DEAD_WORKER_LOST: &str = "max attempts exceeded (no ack, worker lost)";
+
+/// Why a task went to the dead-letter queue: the handler gave an error each
+/// time. This is a poison task.
+///
+/// Burial puts this after the last handler error, so the text stays. Both
+/// reasons are the end of `last_error`, and the Section 6 verifier reads them
+/// to tell a poison task from a task that chaos killed. Without the split, a
+/// dead count under chaos looks like a bug and is not one.
+pub const DEAD_HANDLER_ERROR: &str = "max attempts exceeded (handler error)";
+
 impl NewTask {
     pub fn new(kind: impl Into<String>, payload: Value, idem_key: impl Into<String>) -> Self {
         Self {
