@@ -42,8 +42,9 @@ Do these steps to start rivet:
    ```
 
 The committed `.env` file supplies `DATABASE_URL`. You do not need to set it
-yourself. Expect 14 checks against the in-memory store, 17 checks against the
-Postgres store, 8 multi-worker checks, and 7 idempotency checks.
+yourself. Expect 64 checks: 18 against the in-memory store, 21 against the
+Postgres store, 8 multi-worker, 7 idempotency, 7 in the chaos harness, and 3
+for the retry backoff.
 
 If you do not have Docker, use the in-memory backend. The in-memory backend
 needs no database.
@@ -146,18 +147,73 @@ A purge deletes the rows, so it releases the idempotency keys. Purge only tasks
 that are older than the dedup retention time of the effect service. If you
 purge sooner, the same key can make a second effect.
 
+## The chaos run
+
+This is the part that turns the guarantee into a measurement. The harness fills
+a queue, starts worker processes, and then spends a minute breaking them while
+they work. Afterwards it reads both databases and checks four invariants.
+
+```sh
+docker compose up --build --abort-on-container-exit --exit-code-from chaos
+```
+
+Exit 0 means every invariant held. `--exit-code-from chaos` is not optional: it
+is what makes the exit code the verifier's verdict rather than compose's own.
+
+Workers are broken in three ways. A random worker is SIGKILLed and restarted. A
+worker aborts itself at a named point, which is how the window between the
+effect and the ack gets hit on purpose rather than by luck. And a worker is
+SIGSTOPped for longer than its lease and then continued, which is a worker that
+is absent but not dead, the case a lease alone cannot tell from a crash. One
+seed drives all of it, so a run that fails can be repeated.
+
+The harness only ever signals processes it started itself, and only through a
+pidfd. A raw pid is not a stable handle: a worker can abort on its own and be
+reaped between the moment a target is chosen and the moment the signal is sent,
+and Linux reuses pids. A pidfd refers to one specific process, and once that
+process is gone a signal through it fails instead of reaching a stranger.
+
+The report at the end:
+
+```
+tasks enqueued        5002
+chaos events           227   (kill 71 / failpoint 101 / zombie 55)
+effects written       5000
+tasks done            5000
+duplicate effects        0   <- S1
+done without effect      0   <- S2
+tasks still pending      0   <- L1
+dead-lettered            2   (0 worker lost, 2 poison)
+fenced acks              7   <- proof F2 fired and was handled
+```
+
+The last line is the one that matters most, and a zero there fails the run.
+Zero fenced acks means no worker ever tried to write to a task it had lost, so
+the fencing token was never actually tested and everything above it is a
+statement about a system that was not under the pressure it claims to survive.
+
+To run the harness outside a container, against the two development databases:
+
+```sh
+cargo build --workspace     # the harness starts the `rivet` binary, so build it
+cargo run -p effect-svc     # in another terminal
+cargo run -p chaos -- --tasks 500 --workers 4 --duration-secs 15
+```
+
+Note the first line. `cargo run -p chaos` builds the harness and the rivet
+library but not the rivet binary, so without it the workers can be from an
+earlier build. The harness warns when it sees that. Also note that the run
+starts by emptying both databases, since a count of effects from an earlier run
+says nothing about this one. Pass `--keep` to leave them alone.
+
 ## Status
 
-Sections 0 to 5 are complete. These sections give you the core state machine,
+Sections 0 to 6 are complete. These sections give you the core state machine,
 an in-memory store, a Postgres store, one conformance suite that both stores
-must pass, the multi-worker runtime, the `rivet` binary, the effect service,
-the failpoints that the chaos harness will use, the retry policy, and the
-dead-letter queue.
+must pass, the multi-worker runtime, the `rivet` binary, the effect service, the
+retry policy, the dead-letter queue, and the chaos harness with its verifier.
 
-These items are not complete yet:
-
-- The chaos harness
-- The benchmark
+The benchmark is not written yet.
 
 ## Design
 
@@ -198,4 +254,6 @@ decision timestamp comes from the database server.
 
 ## Licence
 
-Choose MIT or Apache-2.0.
+**Apache-2.0.**
+
+See `LICENSE.txt`

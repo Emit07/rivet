@@ -1,0 +1,19 @@
+[package]
+name = "chaos"
+description = "The chaos harness: it kills workers on purpose, then checks that the invariants held"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+clap.workspace = true
+dotenvy.workspace = true
+# For MIGRATOR only. The harness brings the effect schema up itself so that it
+# does not have to wait for the service to do it before the first query.
+effect-svc = { path = "../effect-svc" }
+libc.workspace = true
+rivet = { path = "../rivet" }
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true

@@ -1,6 +1,5 @@
-# Development stack. Section 6 adds effect-svc and the chaos harness to this
-# file; for now it is the two databases. `cargo test` needs only the first,
-# because each test makes its own databases on that server.
+# Development stack, and the full chaos run. `cargo test` needs the first
+# service only, because each test makes its own databases on that server.
 #
 #   docker compose up -d rivet-db
 #   cargo test
@@ -9,6 +8,13 @@
 #
 #   docker compose up -d effect-db
 #   cargo run -p effect-svc
+#
+# The whole chaos run, which is what Section 6 is for:
+#
+#   docker compose up --build --abort-on-container-exit --exit-code-from chaos
+#
+# `--exit-code-from chaos` is what makes the exit code mean anything: without
+# it compose reports its own success, not the verdict of the verifier.
 #
 # No volume on purpose: a chaos run wants a clean database, and `docker compose
 # down` wiping it is the feature, not the bug. `restart` still preserves data,
@@ -42,6 +48,7 @@ services:
       POSTGRES_USER: rivet
       POSTGRES_PASSWORD: rivet
       POSTGRES_DB: effects
+    command: ["postgres", "-c", "max_connections=200"]
     ports:
       - "5433:5432"
     healthcheck:
@@ -49,3 +56,39 @@ services:
       interval: 1s
       timeout: 3s
       retries: 30
+
+  # The side effect the run measures. One image builds all three binaries, so
+  # the harness can never start a worker from a different build than its own.
+  effect-svc:
+    build: .
+    image: rivet-local
+    command: ["effect-svc", "--bind", "0.0.0.0:8081"]
+    environment:
+      EFFECT_DATABASE_URL: postgres://rivet:rivet@effect-db:5432/effects
+    depends_on:
+      effect-db:
+        condition: service_healthy
+    init: true
+
+  # The harness. It starts the workers as its own child processes, so it holds
+  # a pidfd for each of them by construction and the blast radius of every
+  # signal it sends is this one container (PLAN.md 6.1).
+  chaos:
+    build: .
+    image: rivet-local
+    command:
+      ["chaos", "--workers", "8", "--tasks", "5000", "--duration-secs", "60"]
+    environment:
+      DATABASE_URL: postgres://rivet:rivet@rivet-db:5432/rivet
+      EFFECT_DATABASE_URL: postgres://rivet:rivet@effect-db:5432/effects
+      RIVET_EFFECT_URL: http://effect-svc:8081
+    depends_on:
+      rivet-db:
+        condition: service_healthy
+      effect-db:
+        condition: service_healthy
+      effect-svc:
+        condition: service_started
+    # A worker that the harness kills must be reaped by something. The harness
+    # reaps its own children, and init reaps whatever a killed worker orphaned.
+    init: true

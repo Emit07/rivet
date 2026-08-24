@@ -24,16 +24,22 @@ use std::time::Duration;
 
 /// Points the worker knows. A name that is not in this list is a typo, and the
 /// parser says so rather than arming nothing and looking like a passed test.
-const POINTS: [&str; 4] = [
+const POINTS: [&str; 5] = [
     "after_claim",
     "mid_effect",
     "after_effect_before_ack",
     "during_heartbeat",
+    "stall_before_ack",
 ];
 
 /// How long an armed `mid_effect` waits before it aborts. Small, because the
 /// request it interrupts is a local one.
 const MID_EFFECT_MAX: Duration = Duration::from_millis(3);
+
+/// How long `stall_before_ack` sleeps, if `RIVET_FAILPOINT_STALL_MS` is unset.
+/// This has to be longer than the lease or the stall proves nothing, and 2 s is
+/// only right for a chaos run with a short lease. The harness always sets it.
+const DEFAULT_STALL: Duration = Duration::from_millis(2000);
 
 static ARMED: OnceLock<Vec<(String, f64)>> = OnceLock::new();
 static RNG: AtomicU64 = AtomicU64::new(0);
@@ -98,6 +104,30 @@ pub fn fire(point: &str) {
     if hits(point) {
         crash(point);
     }
+}
+
+/// Freeze here for longer than the lease, if this point is armed.
+///
+/// This is the zombie window (PLAN.md F2), and it is the only way to reach it
+/// on purpose. A `SIGSTOP` on the whole process cannot do it: the lease guard
+/// is frozen too, and when the process resumes the guard sees its local
+/// deadline has passed, cancels the handler, and never acks (F13). To make a
+/// worker send a stale ack, the pause has to happen after the guard is gone,
+/// which means inside the ack window itself.
+///
+/// While this worker sleeps, its lease runs out, another worker claims the task
+/// and finishes it (the effect replays, so there is still only one effect), and
+/// the epoch moves. The ack that lands after the sleep must then be refused.
+pub async fn stall(point: &str) {
+    if !hits(point) {
+        return;
+    }
+    let wait = std::env::var("RIVET_FAILPOINT_STALL_MS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map_or(DEFAULT_STALL, Duration::from_millis);
+    eprintln!("rivet: failpoint {point} fired, sleeping {wait:?}");
+    tokio::time::sleep(wait).await;
 }
 
 /// Abort **while `f` is still running**, if this point is armed.

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/rivet", "crates/effect-svc"]
+members = ["crates/rivet", "crates/effect-svc", "crates/chaos"]
 resolver = "3"
 
 [workspace.package]
@@ -17,6 +17,9 @@ clap = { version = "4", features = ["derive", "env"] }
 # it a plain `cargo run` sees no DATABASE_URL while `cargo test` does, which is
 # a confusing difference to explain.
 dotenvy = "0.15"
+# The chaos harness only. It needs pidfd_open(2) and pidfd_send_signal(2), and
+# the std wrapper for those is still unstable.
+libc = "0.2"
 # No TLS here either: the worker talks to effect-svc over the compose network.
 # default-features = false drops the whole TLS stack from the build.
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
@@ -40,4 +43,7 @@ tokio = { version = "1", features = [
     "time",
     "sync",
     "net",
+    # The chaos harness catches Ctrl-C so that it can kill its workers before it
+    # exits. Without it an interrupted run leaves them polling the database.
+    "signal",
 ] }

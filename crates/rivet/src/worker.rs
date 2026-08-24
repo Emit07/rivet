@@ -47,6 +47,11 @@ pub type HandlerResult = std::result::Result<(), HandlerError>;
 pub type BoxFuture = Pin<Box<dyn Future<Output = HandlerResult> + Send>>;
 type Handler = Arc<dyn Fn(Task) -> BoxFuture + Send + Sync>;
 
+/// The prefix a worker prints when the store refuses one of its acks. The chaos
+/// harness counts these lines on the stderr of its children, so the two sides
+/// share this constant instead of each spelling the text out (PLAN.md 6.3).
+pub const FENCED_ACK_MARKER: &str = "rivet: fenced ack";
+
 /// Counters for the tests and for the Section 6 verifier.
 ///
 /// `fenced_acks` is the one that matters. PLAN.md 6.3: a chaos run that ends
@@ -279,12 +284,21 @@ async fn run_one<S: Store>(
         // the idempotency key stops that from making a second effect.
         Ok(()) => {
             failpoint::fire("after_effect_before_ack");
+            // The same window, but this worker lives through it. See
+            // `failpoint::stall`: it is how a chaos run reaches a stale ack.
+            failpoint::stall("stall_before_ack").await;
             match store.ack(id, epoch).await {
                 Ok(()) => Metrics::bump(&metrics.acked, 1),
                 // The handler finished but the lease had already gone. The effect
                 // is safe because it carries the idempotency key; the queue state
                 // is safe because the store refused this write.
-                Err(Error::Fenced { .. }) => Metrics::bump(&metrics.fenced_acks, 1),
+                Err(Error::Fenced { .. }) => {
+                    Metrics::bump(&metrics.fenced_acks, 1);
+                    // The chaos harness counts these lines. A worker that is
+                    // killed cannot report a counter at exit, and this is the
+                    // number the whole run is judged on (PLAN.md 6.3).
+                    eprintln!("{FENCED_ACK_MARKER} task {id} epoch {epoch}");
+                }
                 Err(e) => eprintln!("rivet: ack of task {id} failed: {e}"),
             }
         }

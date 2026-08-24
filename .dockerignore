@@ -1,0 +1,4 @@
+# target/ is gigabytes of host build output, and the image builds its own.
+target/
+.git/
+notes/
