@@ -42,8 +42,8 @@ Do these steps to start rivet:
    ```
 
 The committed `.env` file supplies `DATABASE_URL`. You do not need to set it
-yourself. Expect 64 checks: 18 against the in-memory store, 21 against the
-Postgres store, 8 multi-worker, 7 idempotency, 7 in the chaos harness, and 3
+yourself. Expect 67 checks: 18 against the in-memory store, 21 against the
+Postgres store, 8 multi-worker, 7 idempotency, 10 in the chaos harness, and 3
 for the retry backoff.
 
 If you do not have Docker, use the in-memory backend. The in-memory backend
@@ -206,14 +206,48 @@ earlier build. The harness warns when it sees that. Also note that the run
 starts by emptying both databases, since a count of effects from an earlier run
 says nothing about this one. Pass `--keep` to leave them alone.
 
+## The benchmark
+
+The harness also measures. Build with `--release` first, or the number you get
+is the speed of a debug build.
+
+```sh
+cargo build --release --workspace
+./target/release/chaos bench                    # 1, 4 and 16 workers
+docker compose run chaos bench --workers 16
+```
+
+Each run writes `bench/results.md` and prints the same text. Every latency comes
+from the task rows and not from anything a worker recorded. End to end is
+`updated_at - created_at`. Service time is `updated_at - visible_at +
+lease_ttl`, because a claim sets `visible_at = now() + lease_ttl` and the ack
+leaves it alone. Both ends are written by the database server, so the clock of
+the machine that runs the harness cannot reach the result.
+
+The default run inserts the whole workload before the workers start. A full
+backlog is what measures throughput. It is not what measures latency: under a
+backlog, end to end is mostly the time a task waited its turn. Use `--rate` to
+offer load below capacity, and read the end-to-end columns then.
+
+```sh
+./target/release/chaos bench --workers 4 --tasks 3000 --rate 300
+```
+
+On a 4-thread laptop that also runs Postgres: 315 task/s at one worker, 654 at
+four, and 4.3 ms p50 service time. Offered at 300 task/s to four workers, end to
+end is 9.3 ms p50 and 76.2 ms p99. The 16-worker row moved a long way between
+runs on this machine, because 16 workers there compete with the database they
+are measuring. `bench/results.md` carries the machine, the Postgres version, the
+payload size, the concurrency and the pool size, since a throughput number
+without those is not a number anybody can repeat.
+
 ## Status
 
-Sections 0 to 6 are complete. These sections give you the core state machine,
+Sections 0 to 7 are complete. These sections give you the core state machine,
 an in-memory store, a Postgres store, one conformance suite that both stores
 must pass, the multi-worker runtime, the `rivet` binary, the effect service, the
-retry policy, the dead-letter queue, and the chaos harness with its verifier.
-
-The benchmark is not written yet.
+retry policy, the dead-letter queue, the chaos harness with its verifier, and
+the benchmark.
 
 ## Design
 

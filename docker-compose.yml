@@ -76,8 +76,14 @@ services:
   chaos:
     build: .
     image: rivet-local
-    command:
-      ["chaos", "--workers", "8", "--tasks", "5000", "--duration-secs", "60"]
+    # The entrypoint holds the binary name, and the command holds only the
+    # arguments, so `docker compose run chaos bench --workers 16` reaches the
+    # bench subcommand. `run` replaces the command, not the entrypoint, and
+    # with the binary in the command that line would look for a `bench`
+    # program. The effect-svc service keeps the default entrypoint, so the two
+    # still share one image.
+    entrypoint: ["chaos"]
+    command: ["--workers", "8", "--tasks", "5000", "--duration-secs", "60"]
     environment:
       DATABASE_URL: postgres://rivet:rivet@rivet-db:5432/rivet
       EFFECT_DATABASE_URL: postgres://rivet:rivet@effect-db:5432/effects

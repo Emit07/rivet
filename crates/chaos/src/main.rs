@@ -21,10 +21,11 @@
 //! the zombie window was never reached and the F2 proof is empty. See
 //! [`verify::Report::failures`].
 
+mod bench;
 mod supervisor;
 mod verify;
 
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
 use rivet::{NewTask, PostgresStore, Store};
 use serde_json::json;
 use sqlx::PgPool;
@@ -55,6 +56,9 @@ enum Mode {
     about = "Kill rivet workers, then check the invariants"
 )]
 struct Cli {
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+
     #[arg(long, env = "DATABASE_URL")]
     database_url: String,
     #[arg(long, env = "EFFECT_DATABASE_URL")]
@@ -111,6 +115,14 @@ struct Cli {
     /// this one.
     #[arg(long)]
     keep: bool,
+}
+
+/// With no subcommand the binary does the chaos run, which is what compose
+/// starts and what Section 6 reports.
+#[derive(Subcommand)]
+enum Cmd {
+    /// Measure throughput and latency instead of breaking things (Section 7).
+    Bench(bench::Bench),
 }
 
 impl Cli {
@@ -178,6 +190,13 @@ async fn main() -> Fallible {
     let cli = Cli::parse();
 
     let store = Arc::new(PostgresStore::connect(&cli.database_url, 8).await?);
+
+    // Before the effect store is touched. The default `noop` workload has no
+    // side effect, so a bench run must not need the effect service to be up.
+    if let Some(Cmd::Bench(b)) = &cli.cmd {
+        return bench::run(&cli, b, &store).await;
+    }
+
     let effect_db = PgPoolOptions::new()
         .max_connections(2)
         .connect(&cli.effect_database_url)
